@@ -26,11 +26,14 @@ unsleep             # 8 hours
 unsleep 3           # 3 hours
 unsleep 3.5         # 3 hours and 30 minutes
 unsleep .5          # 30 minutes
+unsleep status      # Show whether sleep is disabled and how much time remains
 unsleep off         # Restore normal sleep
 unsleep 0           # Same as off
 resleep             # Same as off
 unsleep -h          # Show help
 ```
+
+Run `unsleep status` without a password. For example, you might see `Unsleep is running. 3h 29m 58s remaining.` If sleep was disabled without a timer, the command reports that separately. Checking status leaves the session unchanged.
 
 A new timer replaces the previous one. Durations round up to whole seconds. The usual maximum is 24 hours. For longer sessions, use `unsleep -f 25` or `unsleep -force 25`. Both require a number above 24. The timer still ends automatically.
 

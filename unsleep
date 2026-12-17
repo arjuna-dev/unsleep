@@ -5,9 +5,10 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 
 usage() {
   cat <<'HELP'
-Usage: unsleep [hours | off | -f hours]
+Usage: unsleep [hours | status | off | -f hours]
   unsleep             Keep your Mac awake for 8 hours
   unsleep 3.5         Stay awake for 3 hours and 30 minutes
+  unsleep status      Show sleep status and time remaining
   unsleep off         Restore normal sleep (also unsleep 0 or resleep)
   unsleep -f 25       Allow more than 24 hours (also -force 25)
   unsleep -h          Show this help (also --help)
@@ -81,15 +82,50 @@ WORKER
 PLIST
 }
 
+show_status() {
+  local disabled deadline
+  disabled=$(pmset -g | awk '$1 == "SleepDisabled" {print $2}')
+  if [[ $disabled != [01] ]]; then
+    print -u2 'Could not read the Mac sleep setting.'
+    return 1
+  fi
+  if [[ $disabled == 0 ]]; then
+    print 'Unsleep is off. Normal sleep is enabled.'
+    return
+  fi
+  if [[ ! -e $1 ]]; then
+    print 'Sleep is disabled. No Unsleep timer is set.'
+    return
+  fi
+  # The first worker argument after the script name is the Unix deadline.
+  deadline=$(plutil -extract ProgramArguments.5 raw -o - "$1" 2>/dev/null)
+  if [[ $deadline != <-> ]] || ! launchctl print "$2" >/dev/null 2>&1; then
+    print -u2 'Sleep is disabled. Could not verify the Unsleep timer.'
+    return 1
+  fi
+  zmodload zsh/datetime || return 1
+  local remaining=$((deadline-EPOCHSECONDS))
+  if (( remaining <= 0 )); then
+    print 'Timer expired. Sleep is still disabled.'
+  else
+    printf 'Unsleep is running. %dh %02dm %02ds remaining.\n' \
+      $((remaining/3600)) $((remaining/60%60)) $((remaining%60))
+  fi
+}
+
 main() {
+  local file=/Library/LaunchDaemons/local.unsleep.timer.plist
+  local target=system/local.unsleep.timer
+  if (( $# == 1 )) && [[ $1 == status ]]; then
+    show_status "$file" "$target"
+    return
+  fi
   if (( $# == 1 )) && [[ $1 == -h || $1 == --help ]]; then
     usage
     return
   fi
   local seconds
   duration "$@" || { usage >&2; return 2; }
-  local file=/Library/LaunchDaemons/local.unsleep.timer.plist
-  local target=system/local.unsleep.timer
   sudo -v || return 1
   if sudo launchctl print "$target" >/dev/null 2>&1; then
     sudo launchctl bootout "$target" || return 1
