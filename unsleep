@@ -1,0 +1,119 @@
+#!/bin/zsh -f
+emulate -L zsh
+export LC_ALL=C
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+
+usage() {
+  cat <<'HELP'
+Usage: unsleep [hours | off | -f hours]
+  unsleep             Keep your Mac awake for 8 hours
+  unsleep 3.5         Stay awake for 3 hours and 30 minutes
+  unsleep off         Restore normal sleep (also unsleep 0 or resleep)
+  unsleep -f 25       Allow more than 24 hours (also -force 25)
+  unsleep -h          Show this help (also --help)
+
+Starting again replaces the timer. You get an hourly reminder.
+HELP
+}
+
+duration() {
+  local force=0 number pattern='^([0-9]+([.][0-9]+)?|[.][0-9]+)$'
+  if [[ $1 == -f || $1 == -force ]]; then
+    force=1
+    shift
+    (( $# == 1 )) || return 1
+  fi
+  (( $# <= 1 )) || return 1
+  number=${1-8}
+  if [[ $number == off && $force == 0 ]]; then
+    seconds=0
+    return
+  fi
+  [[ $number =~ $pattern ]] || return 1
+  seconds=$(awk -v n="$number" -v force="$force" 'BEGIN {
+    if (n+0 > 24 && !force) {
+      print "Limit is 24 hours. Use unsleep -f <N> to override, for example unsleep -f 25 or unsleep -force 25." > "/dev/stderr"
+      exit 1
+    }
+    if (force && n+0 <= 24) exit 1
+    s=n*3600
+    if (s > 9007199254740991 || (s==0 && n ~ /[1-9]/)) exit 1
+    printf "%.0f", int(s)+(s>int(s))
+  }')
+}
+
+# Only numeric arguments and fixed commands enter the system job.
+job() {
+  cat <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>local.unsleep.timer</string>
+<key>RunAtLoad</key><true/>
+<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+<key>ProgramArguments</key><array>
+<string>/bin/zsh</string><string>-f</string><string>-c</string>
+<string><![CDATA[
+PLIST
+  cat <<'WORKER'
+zmodload zsh/datetime || exit 1
+integer end=$1 next=$2 account=$3
+if (( EPOCHSECONDS < end )); then
+  /usr/bin/pmset -a disablesleep 1 || exit 1
+fi
+while (( EPOCHSECONDS < end )); do
+  if (( EPOCHSECONDS >= next )); then
+    /bin/launchctl asuser "$account" /usr/bin/sudo -u "#$account" /usr/bin/osascript -e 'display notification "Sleep is disabled. Run unsleep off when you are done." with title "Mac sleep reminder"' &!
+    (( next += 3600 * (1 + (EPOCHSECONDS-next)/3600) ))
+  fi
+  integer delay=$((end-EPOCHSECONDS))
+  (( delay > 60 )) && delay=60
+  (( delay > next-EPOCHSECONDS )) && delay=$((next-EPOCHSECONDS))
+  (( delay > 0 )) && /bin/sleep "$delay"
+done
+/usr/bin/pmset -a disablesleep 0 || exit 1
+/bin/rm -f /Library/LaunchDaemons/local.unsleep.timer.plist || exit 1
+exit 0
+WORKER
+  cat <<PLIST
+]]></string><string>unsleep</string>
+<string>$1</string><string>$2</string><string>$3</string>
+</array></dict></plist>
+PLIST
+}
+
+main() {
+  if (( $# == 1 )) && [[ $1 == -h || $1 == --help ]]; then
+    usage
+    return
+  fi
+  local seconds
+  duration "$@" || { usage >&2; return 2; }
+  local file=/Library/LaunchDaemons/local.unsleep.timer.plist
+  local target=system/local.unsleep.timer
+  sudo -v || return 1
+  if sudo launchctl print "$target" >/dev/null 2>&1; then
+    sudo launchctl bootout "$target" || return 1
+  fi
+  sudo pmset -a disablesleep 0 || return 1
+  sudo rm -f "$file" || return 1
+  launchctl bootout "gui/$UID/local.unsleep.reminder" 2>/dev/null || true
+  rm -f "$HOME/Library/LaunchAgents/local.unsleep.reminder.plist" || return 1
+  if (( seconds == 0 )); then
+    print 'Normal sleep restored.'
+    return
+  fi
+  zmodload zsh/datetime || return 1
+  local now=$EPOCHSECONDS
+  job $((now+seconds)) $((now+3600)) "$UID" | sudo tee "$file" >/dev/null || return 1
+  sudo chmod 644 "$file" && sudo plutil -lint -s "$file" &&
+    sudo launchctl bootstrap system "$file" || {
+      sudo rm -f "$file"
+      print -u2 'Could not start timer. Normal sleep is enabled.'
+      return 1
+    }
+  print "Timer started for $seconds seconds. Run unsleep off to stop early."
+}
+
+if [[ $ZSH_EVAL_CONTEXT == toplevel ]]; then
+  main "$@"
+fi
